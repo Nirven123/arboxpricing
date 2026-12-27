@@ -137,6 +137,11 @@ button,input{font:inherit;color:inherit}
 .r span:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}
 .r.disc{color:var(--peach)}
 .sum-ad{margin-top:18px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:14px 16px;display:grid;gap:7px;font-size:14px}
+.sum [hidden]{display:none}
+.sum-ad .ad-deal{font-size:12.5px;color:var(--peach);margin-top:-4px}
+.opt-deal{display:inline-block;margin-top:6px;background:#E3F6EA;color:#115f30;border-radius:10px;padding:2px 11px;font-size:13px;font-weight:700}
+.opt-deal[hidden]{display:none}
+.opt-price s{font-weight:500;color:var(--muted);margin-inline-end:5px}
 .sum-ad h4{font-size:15px;font-weight:800;color:#fff}
 .sum-ad .hint{font-size:12.5px;color:#9fb0d6;margin-top:-4px;margin-bottom:2px}
 .sum-ad .tot{color:#fff;font-weight:800;border-top:1px solid rgba(255,255,255,.14);padding-top:8px;margin-top:2px}
@@ -862,7 +867,8 @@ const T = {
     annualPay:x=>`תשלום שנתי של ${x}`,
     pkgLine:n=>`חבילת ${n}`, payLine:n=>`סליקה ${n}`, discLine:p=>`הנחה ${p}%`, service:'שירות',
     adTitle:'עלויות נוספות בחיוב חודשי', adHint:'לפי התוספים שבחרת',
-    adTotal:'סה״כ תוספים', adGrand:x=>`סה״כ חודשי עם התוספים: ${x}`,
+    adTotal:'סה״כ תוספים', adGrand:x=>`סה״כ חודשי עם התוספים: ${x}`, adGrand1:x=>`סה״כ בחודש הראשון עם התוספים: ${x}`,
+    adDeal:(p,n,after)=>`${p===100?'חינם':`${p}% הנחה`} ${n===1?'בחודש הראשון':`ב-${n} החודשים הראשונים`}, אחר כך ${after} לחודש`,
     directTitle:'משולם ישירות לספק הסליקה',
     onetimeSum:x=>`<strong>${x}</strong> חד-פעמי בתחילת העבודה`,
     cta:'אני רוצה להתקדם', ctaSub:r=>`תיפתח הודעת וואטסאפ ${r?`ל${r} `:''}עם מה שבחרת`,
@@ -970,7 +976,8 @@ const T = {
     annualPay:x=>`Annual payment of ${x}`,
     pkgLine:n=>`${n} plan`, payLine:n=>`${n} payments`, discLine:p=>`${p}% discount`, service:'Service',
     adTitle:'Additional monthly charges', adHint:'Based on the add-ons you picked',
-    adTotal:'Add-ons total', adGrand:x=>`Monthly total with add-ons: ${x}`,
+    adTotal:'Add-ons total', adGrand:x=>`Monthly total with add-ons: ${x}`, adGrand1:x=>`First month total with add-ons: ${x}`,
+    adDeal:(p,n,after)=>`${p===100?'Free':`${p}% off`} for the first ${n===1?'month':`${n} months`}, then ${after}/month`,
     directTitle:'Paid directly to the payment provider',
     onetimeSum:x=>`<strong>${x}</strong> one-time at the start`,
     cta:'I’d like to go ahead', ctaSub:r=>`Opens a WhatsApp message${r?` to ${r}`:''} with your choices`,
@@ -1419,6 +1426,20 @@ const sleep=ms=>new Promise(r=>setTimeout(r,reduceMotion?0:ms));
 
 let S=null, U=null, st=null, shownPrice=null;
 
+/* what the client picked is kept in the address (#p=...&s=...), so a refresh and the link in the message both show it */
+function saveChoices(){
+  const h=location.hash.replace(/^#/,'').split('&').filter(x=>x&&!x.startsWith('s='));
+  if(!PERSIST)return;
+  h.push('s='+[st.b==='annual'?'a':'m',st.pay,st.on.map(x=>x?1:0).join('')||'-',st.vat?1:0].join('~'));
+  try{history.replaceState(null,'','#'+h.join('&'));}catch(e){}
+}
+function readChoices(){
+  const m=location.hash.match(/[#&]s=([am])~(\w+)~([01]+|-)~([01])/); if(!m)return;
+  st.b=m[1]==='a'?'annual':'monthly'; st.vat=m[4]==='1';
+  if(S.pay.mode==='both'&&S.pay.o[m[2]])st.pay=m[2];
+  if(m[3].length===st.on.length)st.on=[...m[3]].map(x=>x==='1');
+}
+let PERSIST=false;
 function readState(){
   const m=(location.hash.match(/[#&]p=([^&]+)/)||location.search.match(/[?&]p=([^&]+)/));
   if(!m||!window.LZString)return null;
@@ -1452,10 +1473,16 @@ function calc(b){
   add(U.pkgLine(S.pkg.n), an?S.pkg.a:S.pkg.m, D&&D.pkg);
   if(st.pay!=='none'){const p=S.pay.o[st.pay]; add(U.payLine(p.n), an?p.a:p.m, D&&D.pay);}
   (S.rc||[]).forEach(([n,p])=>add(n||U.service,p,false));
-  const ad=[]; let adSum=0;
-  S.ad.forEach((a,i)=>{ if(st.on[i]){const price=an?a.a:a.m; ad.push({label:a.n,price,detail:an?a.ua:a.um}); adSum+=price;} });
+  const ad=[]; let adSum=0, adNow=0;
+  S.ad.forEach((a,i)=>{ if(st.on[i]){const price=an?a.a:a.m, d=addonDeal(a,b), cut=d?price*d.p/100:0; ad.push({label:a.n,price,detail:an?a.ua:a.um,d,cut}); adSum+=price; adNow+=price-cut;} });
   const disc=discBase*pct/100;
-  return {an,lines,base,disc,pct,period:D?D.n:0,now:base-disc,ad,adSum};
+  return {an,lines,base,disc,pct,period:D?D.n:0,now:base-disc,ad,adSum,adNow};
+}
+/* discount on one add-on, always in months: its own if the rep set one, otherwise the general discount when it covers add-ons */
+function addonDeal(a,b){
+  if(a.d&&a.d.p>0)return {p:Math.min(100,a.d.p),n:a.d.n||1};
+  const an=b==='annual', D=an?S.da:S.dm;
+  return D&&D.p>0&&(an?a.da:a.dm)?{p:Math.min(100,D.p),n:an?D.n*12:D.n}:null;
 }
 
 /* ════════════════ RENDER ════════════════ */
@@ -1497,7 +1524,7 @@ function render(){
 
   const addonCards=S.ad.map((a,i)=>{
     const info=addonInfo(a.n);
-    return `<label class="opt" data-ad="${i}"><input type="checkbox" value="${i}"><span class="mark check">${CHECK}</span><span class="opt-main"><span class="opt-name">${esc(a.n)}</span>${info?`<span class="opt-note">${esc(info[S.l])}</span>`:''}${(a.um||a.ua)?`<span class="opt-unit js-ud" data-m="${esc(a.um||'')}" data-a="${esc(a.ua||'')}"></span>`:''}</span><span class="opt-price"><bdi dir="ltr">+<span class="js-bp" data-m="${a.m}" data-a="${a.a}"></span></bdi> <span class="u">${U.perMonth}</span></span></label>`;
+    return `<label class="opt" data-ad="${i}"><input type="checkbox" value="${i}"><span class="mark check">${CHECK}</span><span class="opt-main"><span class="opt-name">${esc(a.n)}</span>${info?`<span class="opt-note">${esc(info[S.l])}</span>`:''}${(a.um||a.ua)?`<span class="opt-unit js-ud" data-m="${esc(a.um||'')}" data-a="${esc(a.ua||'')}"></span>`:''}<span class="opt-deal" data-deal="${i}" hidden></span></span><span class="opt-price"><s data-was="${i}" hidden></s><bdi dir="ltr">+<span data-adp="${i}"></span></bdi> <span class="u">${U.perMonth}</span></span></label>`;
   }).join('');
 
   const rc=(S.rc||[]).map(([n,p])=>`<div class="ln"><span>${esc(n||U.service)}</span><b><bdi dir="ltr">+${money(p)}</bdi> ${U.perMonth}</b></div>`).join('');
@@ -2190,10 +2217,16 @@ function bind(){
 }
 
 function update(animate=true){
+  if(animate)saveChoices();
   const c=calc(st.b), an=c.an, bp=an?'a':'m';
   document.querySelectorAll('[data-pay]').forEach(el=>el.classList.toggle('is-on',el.dataset.pay===st.pay));
   document.querySelectorAll('[data-ad]').forEach(el=>el.classList.toggle('is-on',!!st.on[+el.dataset.ad]));
   document.querySelectorAll('.js-bp').forEach(el=>el.textContent=money(vatify(+el.dataset[bp])));
+  S.ad.forEach((a,i)=>{
+    const price=an?a.a:a.m, d=addonDeal(a,st.b), $a=n=>document.querySelector(`[data-${n}="${i}"]`), was=$a('was'), deal=$a('deal');
+    $a('adp').textContent=money(vatify(d?price*(1-d.p/100):price));
+    was.hidden=deal.hidden=!d; was.textContent=d?money(vatify(price)):''; deal.textContent=d?U.adDeal(d.p,d.n,money(vatify(price))):'';
+  });
   document.querySelectorAll('.js-ud').forEach(el=>{el.textContent=el.dataset[bp]||'';});
   document.querySelectorAll('.js-ot').forEach(el=>{const v=+el.dataset.v; el.textContent=v?money(vatify(v)):U.free;});
   document.querySelectorAll('[data-addon-toggle]').forEach(b=>{const on=!!st.on[+b.dataset.addonToggle]; b.classList.toggle('on',on); b.setAttribute('aria-pressed',String(on)); b.textContent=on?U.addedAddon:U.addAddon;});
@@ -2202,9 +2235,9 @@ function update(animate=true){
 
   // what the client saves over the first 12 months, after the discounts of each billing type, including the selected add-ons
   const cm=calc('monthly'), ca=calc('annual');
-  const year1=(v,months)=>(v.base+v.adSum)*12-v.disc*months;
+  const year1=(v,months)=>(v.base+v.adSum)*12-v.disc*months-v.ad.reduce((s,a)=>s+(a.d?a.cut*Math.min(12,a.d.n):0),0);
   const save=year1(cm,cm.disc?Math.min(12,cm.period):0)-year1(ca,ca.disc?12:0);
-  document.getElementById('save-note').textContent=save>0?(cm.disc||ca.disc?U.saveY1:U.save)(money(vatify(save))):'';
+  document.getElementById('save-note').textContent=save>0?(cm.disc||ca.disc||cm.adNow<cm.adSum||ca.adNow<ca.adSum?U.saveY1:U.save)(money(vatify(save))):'';
 
   // main charge
   const headline=c.disc>0?c.now:c.base;
@@ -2226,9 +2259,9 @@ function update(animate=true){
   if(c.ad.length){
     sa.hidden=false;
     sa.innerHTML=`<h4>${U.adTitle}</h4><p class="hint">${U.adHint}</p>`+
-      c.ad.map(a=>`<div class="r"><span>${esc(a.label)}${a.detail?` <span style="opacity:.7">(${esc(a.detail)})</span>`:''}</span><span><bdi dir="ltr">+${money(vatify(a.price))}</bdi></span></div>`).join('')+
-      `<div class="r tot"><span>${U.adTotal}</span><span><bdi dir="ltr">+${money(vatify(c.adSum))}</bdi> ${U.perMonth}</span></div>`+
-      (an?'':`<div class="grand">${U.adGrand(money(vatify(headline+c.adSum)))}</div>`);
+      c.ad.map(a=>`<div class="r"><span>${esc(a.label)}${a.detail?` <span style="opacity:.7">(${esc(a.detail)})</span>`:''}</span><span><bdi dir="ltr">+${money(vatify(a.price-a.cut))}</bdi></span></div>${a.d?`<div class="ad-deal">${esc(U.adDeal(a.d.p,a.d.n,money(vatify(a.price))))}</div>`:''}`).join('')+
+      `<div class="r tot"><span>${U.adTotal}</span><span><bdi dir="ltr">+${money(vatify(c.adNow))}</bdi> ${U.perMonth}</span></div>`+
+      (an?'':`<div class="grand">${(c.disc>0||c.adNow<c.adSum?U.adGrand1:U.adGrand)(money(vatify(headline+c.adNow)))}</div>`);
   }else sa.hidden=true;
 
   const extra=[]; const p=S.pay.o[st.pay];
@@ -2239,11 +2272,11 @@ function update(animate=true){
   const ex=document.getElementById('sum-extra'); ex.hidden=!extra.length; ex.innerHTML=extra.map(x=>`<div>${x}</div>`).join('');
 
   document.getElementById('bar-num').textContent=money(vatify(headline));
-  document.getElementById('bar-ad').textContent=c.ad.length?U.barAd(money(vatify(c.adSum))):'';
+  document.getElementById('bar-ad').textContent=c.ad.length?U.barAd(money(vatify(c.adNow))):'';
 
   const msg=U.wa({rep:S.r,client:S.c,pkg:S.pkg.n,billing:st.b,
     pay:st.pay==='none'?'':S.pay.o[st.pay].n,
-    addons:c.ad.map(a=>a.label), adPrice:money(vatify(c.adSum)),
+    addons:c.ad.map(a=>a.d?`${a.label} (${U.adDeal(a.d.p,a.d.n,money(vatify(a.price)))})`:a.label), adPrice:money(vatify(c.adNow)),
     price:money(vatify(headline)),vat:st.vat,url:location.href});
   const href=`https://wa.me/${S.ph||''}?text=${encodeURIComponent(msg)}`;
   document.getElementById('cta').href=href; document.getElementById('cta2').href=href;
@@ -2275,6 +2308,7 @@ function renderInvalid(){
   document.title=U.title(S.c);
   const payKey=S.pay.o[S.pay.s]?S.pay.s:'none';
   st={b:S.b==='annual'?'annual':'monthly', pay:payKey, on:S.ad.map(a=>!!a.on), vat:!!S.vat};
+  readChoices(); PERSIST=true;
   render(); bind(); update(false);
 })();
 </script>

@@ -88,6 +88,12 @@
     .addon-default{font-size:12px;color:#94a3b8}
 
     /* ── Editable price fields (setup costs + add-ons) ── */
+    .addon-disc{width:100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;font-size:13.5px}
+    .addon-disc label{display:flex;align-items:center;gap:7px;font-weight:700;cursor:pointer}
+    .addon-disc label input{width:17px;height:17px;accent-color:var(--blue);cursor:pointer}
+    .addon-disc .price-edit input{width:62px}
+    .addon-disc-res{color:#15803d;font-weight:700}
+    .addon-item-price s{font-size:13px;color:#94a3b8;font-weight:500}
     .price-edit{display:flex;align-items:center;gap:6px}
     .price-edit input{width:84px;border:1.5px solid var(--border);border-radius:10px;padding:7px 8px;font-size:15px;font-weight:800;color:var(--blue);direction:ltr;text-align:center;outline:none;font-family:'Heebo',sans-serif;background:var(--white)}
     .price-edit input.qty{width:64px;color:var(--navy)}
@@ -1095,9 +1101,27 @@ function addonDetail(i,b,L){
 }
 function buildAddonLines(b,L){
   const out=[];
-  selAddons.forEach(i=>{const a=addons[i];if(!a)return;out.push({name:a.name,detail:addonDetail(i,b,L),price:addonTotal(i,b),key:`addon-${i}`});});
+  selAddons.forEach(i=>{const a=addons[i];if(!a)return;out.push({name:a.name,detail:addonDetail(i,b,L),price:addonTotal(i,b),key:`addon-${i}`,disc:addonDisc(i)});});
   return out;
 }
+/* An add-on can carry its own discount {pct, months}, on both billing types. It then stays out of the general discount. */
+function addonDisc(i){
+  const d=(addonOverrides[i]||{}).disc; if(!selAddons.has(i)||!d||!d.on)return null;
+  const pct=Math.min(100,Math.max(0,d.pct)); return pct>0?{pct,months:Math.max(1,d.months)}:null;
+}
+const discMonthsTxt=(n,L)=>L==='en'?(n===1?'the first month':`the first ${n} months`):(n===1?'החודש הראשון':`${n} חודשים`);
+/* Discounts that run side by side, each {amt per month, months}: the first month's price and the price of every later stretch */
+function discountStretches(base,cuts){
+  let from=1; const out=[];
+  [...new Set(cuts.map(c=>c.months))].sort((a,b)=>a-b).forEach(to=>{out.push({from,to,amount:base-cuts.reduce((s,c)=>s+(c.months>=from?c.amt:0),0)});from=to+1;});
+  out.push({from,to:null,amount:base}); return out;
+}
+function discountPlan(b,base,generalAmt,generalMonths,lines){
+  const own=lines.filter(a=>a.disc).map(a=>({name:a.name,pct:a.disc.pct,months:a.disc.months,amt:a.price*a.disc.pct/100}));
+  const cuts=[...(generalAmt>0?[{amt:generalAmt,months:generalMonths}]:[]),...own];
+  return {own,cuts,stretches:discountStretches(base,cuts),first:base-cuts.reduce((s,c)=>s+c.amt,0),year:base*12-cuts.reduce((s,c)=>s+c.amt*Math.min(12,c.months),0)};
+}
+const stretchLabel=s=>s.to===null?`החל מהחודש ה-${s.from}`:s.from===s.to?(s.from===1?'החודש הראשון':`חודש ${s.from}`):`חודשים ${s.from}-${s.to}`;
 function addonIsChanged(i){
   const o=addonOverrides[i]; if(!o)return false;
   return (o.monthly!=null&&o.monthly!==addons[i].monthly)||(o.annual!=null&&o.annual!==addons[i].annual)
@@ -1110,7 +1134,7 @@ function renderAddons(){
     const sel=selAddons.has(i), units=hasUnits(a);
     const def=addonDefault(i,billing);
     const priceTxt=sel
-      ? `+${fmt(addonTotal(i,billing))}₪ <small>/חודש</small>`
+      ? addonPriceHTML(i)
       : (units?`+${fmt(def)}₪ <small>+ ${fmt(a.perUnit)}₪ ל${esc(a.unitLabel||'יחידה')}</small>`:`+${fmt(def)}₪ <small>/חודש</small>`);
     let edit='';
     if(sel){
@@ -1124,6 +1148,7 @@ function renderAddons(){
         <div class="price-edit"><input type="number" min="0" step="1" class="qty" id="ao-qty-${i}" value="${addonQty(i)}" oninput="updateAddonOverride(${i},'qty',this.value)"/><span class="cur">${esc(a.unitLabel||'יחידות')}</span></div>`:''}
         <span class="addon-default" id="ao-def-${i}" style="display:${addonIsChanged(i)?'inline':'none'}">ברירת מחדל: ${fmt(def)}₪${units?` + ${fmt(a.perUnit)}₪`:''}</span>
         <button class="reset-mini" id="ao-reset-${i}" style="display:${addonIsChanged(i)?'inline':'none'}" onclick="resetAddonOverride(${i})">↺ אפס</button>
+        ${addonDiscHTML(i)}
       </div>`;
     }
     return `<div class="addon-item ${sel?'sel':''}" onclick="toggleAddon(${i})">
@@ -1132,6 +1157,32 @@ function renderAddons(){
       ${edit}
     </div>`;
   }).join('');
+}
+function addonPriceHTML(i){
+  const t=addonTotal(i,billing), d=addonDisc(i);
+  return d?`<s>${fmt(t)}₪</s> +${fmt(t*(1-d.pct/100))}₪ <small>/חודש</small>`:`+${fmt(t)}₪ <small>/חודש</small>`;
+}
+function addonDiscHTML(i){
+  const d=(addonOverrides[i]||{}).disc||{on:false,pct:100,months:3};
+  return `<div class="addon-disc"><label><input type="checkbox" id="ao-disc-${i}" ${d.on?'checked':''} onchange="toggleAddonDisc(${i},this.checked)"/>הנחה לתוסף הזה</label>${d.on?`
+    <div class="price-edit"><input type="number" min="0" max="100" id="ao-pct-${i}" aria-label="אחוז הנחה" value="${d.pct}" oninput="updateAddonDisc(${i},'pct',this.value)"/><span class="cur">%</span></div>
+    <div class="price-edit"><span class="cur">למשך</span><input type="number" min="1" step="1" id="ao-mon-${i}" aria-label="מספר חודשים" value="${d.months}" oninput="updateAddonDisc(${i},'months',this.value)"/><span class="cur">חודשים</span></div>
+    <span class="addon-disc-res" id="ao-dres-${i}">${addonDiscText(i)}</span>`:''}</div>`;
+}
+function addonDiscText(i){
+  const d=addonDisc(i), t=addonTotal(i,billing);
+  return d?`${fmt(t*(1-d.pct/100))}₪ ל${d.months===1?'חודש הראשון':`-${d.months} חודשים`}, אחר כך ${fmt(t)}₪`:'';
+}
+function refreshAddonDisc(i){ const r=document.getElementById('ao-dres-'+i); if(r)r.textContent=addonDiscText(i); }
+function toggleAddonDisc(i,on){
+  const o=addonOverrides[i]||(addonOverrides[i]={}); o.disc={pct:100,months:3,...o.disc,on};
+  renderAddons(); refreshDiscountUI(); updateSummary();
+}
+function updateAddonDisc(i,field,val){
+  const d=addonOverrides[i].disc;
+  d[field]=field==='pct'?Math.min(100,Math.max(0,parseFloat(val)||0)):Math.max(1,parseInt(val)||1);
+  document.getElementById('ao-price-'+i).innerHTML=addonPriceHTML(i); refreshAddonDisc(i);
+  refreshDiscountUI(); updateSummary();
 }
 function toggleAddon(i){
   if(selAddons.has(i)){selAddons.delete(i);delete addonOverrides[i];}else selAddons.add(i);
@@ -1151,7 +1202,7 @@ function updateAddonOverride(i,field,val){
   else if(field==='qty')o.qty=Math.round(v);
   // Update the visible bits in place (re-rendering would steal focus from the input being typed in).
   const a=addons[i];
-  document.getElementById('ao-price-'+i).innerHTML=`+${fmt(addonTotal(i,billing))}₪ <small>/חודש</small>`;
+  document.getElementById('ao-price-'+i).innerHTML=addonPriceHTML(i); refreshAddonDisc(i);
   const b=document.getElementById('ao-base-'+i); if(b)b.classList.toggle('changed',addonPrice(i,billing)!==addonDefault(i,billing));
   const u=document.getElementById('ao-unit-'+i); if(u)u.classList.toggle('changed',addonUnitPrice(i)!==Number(a.perUnit));
   const ch=addonIsChanged(i);
@@ -1229,10 +1280,11 @@ function renderDiscountTargets(which){
   const items=[];
   if(selPkg){const p=PACKAGES[selPkg];items.push({key:'pkg',label:`חבילת ${p.name}`,price:billingForThis==='monthly'?p.monthly:p.annual});}
   if(selPay!=='none'){const p=PAYMENT[selPay];items.push({key:'pay',label:`סליקה — ${p.name}`,price:billingForThis==='monthly'?p.monthly:p.annual});}
-  selAddons.forEach(i=>{const a=addons[i];if(a)items.push({key:`addon-${i}`,label:a.name,price:addonTotal(i,billingForThis)});});
+  selAddons.forEach(i=>{const a=addons[i];if(a)items.push({key:`addon-${i}`,label:a.name,price:addonTotal(i,billingForThis),own:addonDisc(i)});});
   if(!items.length){wrap.style.display='none';return;}
   wrap.style.display='block';
-  document.getElementById('disc-targets-list-'+which).innerHTML=items.map(it=>`
+  document.getElementById('disc-targets-list-'+which).innerHTML=items.map(it=>it.own?`
+    <div class="disc-target-row" style="cursor:default;color:var(--text-muted)">${esc(it.label)}: הנחה נפרדת של ${it.own.pct}% ל${it.own.months===1?'חודש':`-${it.own.months} חודשים`}</div>`:`
     <label class="disc-target-row">
       <input type="checkbox" ${!D.unchecked.has(it.key)?'checked':''} onchange="toggleDiscTarget('${which}','${it.key}',this.checked)"/>
       ${esc(it.label)} <span class="disc-target-price">(${fmt(it.price)}₪/${unitLabel})</span>
@@ -1265,38 +1317,23 @@ function calcTotals(){
   const recurringCustomLines=customItems.filter(c=>c.type==='recurring'&&(c.name||c.price));
 
   let discountableMonthly=0,nonDiscountableMonthly=0;
-  const addP=(key,price)=>{if(D.enabled&&!D.unchecked.has(key))discountableMonthly+=price;else nonDiscountableMonthly+=price;};
+  const addP=(key,price,own)=>{if(D.enabled&&!own&&!D.unchecked.has(key))discountableMonthly+=price;else nonDiscountableMonthly+=price;};
   addP('pkg',pkgPrice);
   if(selPay!=='none')addP('pay',payPrice);
-  addonLines.forEach(a=>addP(a.key,a.price));
+  addonLines.forEach(a=>addP(a.key,a.price,a.disc));
   nonDiscountableMonthly+=recurringCustom;
 
   const baseMonthly=pkgPrice+payPrice+addonLines.reduce((s,a)=>s+a.price,0)+recurringCustom;
 
   // discM.period is in months; discA.period is in years
   const discMonthsCount = billing==='annual' ? D.period*12 : D.period;
-  let discountedMonthly, discSavingsPerDiscUnit=0;
-  if(D.enabled&&D.pct>0){
-    const discAmt=discountableMonthly*(D.pct/100);
-    discountedMonthly=(discountableMonthly-discAmt)+nonDiscountableMonthly;
-    discSavingsPerDiscUnit = billing==='annual' ? discAmt*12 : discAmt;
-  } else {
-    discountedMonthly=baseMonthly;
-  }
+  const discAmt=D.enabled&&D.pct>0?discountableMonthly*(D.pct/100):0;
+  const discSavingsPerDiscUnit=billing==='annual'?discAmt*12:discAmt;
+  const plan=discountPlan(billing,baseMonthly,discAmt,discMonthsCount,addonLines);
+  const discountedMonthly=plan.first;
 
-  // Effective total for billing period (before VAT)
-  let arboxBase;
-  if(billing==='annual'){
-    if(D.enabled&&D.pct>0){
-      const discMonthsCapped=Math.min(discMonthsCount,12);
-      arboxBase=discountedMonthly*discMonthsCapped + baseMonthly*(12-discMonthsCapped) + onetimeTotal;
-    } else {
-      arboxBase=baseMonthly*12+onetimeTotal;
-    }
-  } else {
-    // Monthly billing — show one discounted month
-    arboxBase=(D.enabled&&D.pct>0?discountedMonthly:baseMonthly)+onetimeTotal;
-  }
+  // Effective total for billing period (before VAT). Monthly billing shows the first month.
+  const arboxBase=(billing==='annual'?plan.year:plan.first)+onetimeTotal;
 
   const vatAmt=Math.round(arboxBase*VAT);
   const arboxGross=arboxBase+vatAmt;
@@ -1304,7 +1341,7 @@ function calcTotals(){
 
   return {pkg,pkgPrice,pay,payPrice,pelecardExtra,setupFee,pelecardTotal,
     addonLines,recurringCustomLines,onetimeCustom,onetimeTotal,
-    baseMonthly,discountedMonthly,discSavingsPerDiscUnit,discMonthsCount,
+    baseMonthly,discountedMonthly,discSavingsPerDiscUnit,discMonthsCount,plan,
     arboxBase,vatAmt,arboxGross,setupLines,setupTotal};
 }
 
@@ -1323,7 +1360,7 @@ function updateSummary(){
     lines+=`<div class="sum-line"><span class="warn">⚠️ Grow ישירות (בנפרד)</span><span class="warn">59₪/חודש</span></div>`;
   }
   if(selPay==='pelecard') lines+=row(`<span class="warn">פלאכארד ישירות</span>`,`<span class="warn">+145₪/חודש + 400₪ הקמה</span>`);
-  t.addonLines.forEach(a=>lines+=row(`${esc(a.name)}${a.detail?` <span style="opacity:.6;font-size:12px">(${esc(a.detail)})</span>`:''}`,`+${fmt(a.price)}₪/חודש`));
+  t.addonLines.forEach(a=>lines+=row(`${esc(a.name)}${a.detail?` <span style="opacity:.6;font-size:12px">(${esc(a.detail)})</span>`:''}`,`+${fmt(a.price)}₪/חודש`)+(a.disc?`<div class="sum-line" style="font-size:13px"><span class="green">🏷️ הנחה ${a.disc.pct}% על ${esc(a.name)}</span><span class="green">${fmt(a.price*(1-a.disc.pct/100))}₪ למשך ${a.disc.months===1?'חודש':`${a.disc.months} חודשים`}</span></div>`:''));
   t.recurringCustomLines.forEach(c=>lines+=row(esc(c.name)||'שורה חודשית',`+${fmt(c.price)}₪/חודש`));
 
   {
@@ -1331,10 +1368,10 @@ function updateSummary(){
     if(D.enabled&&D.pct>0){
       const unit=billing==='annual'?(D.period===1?'שנה':'שנים'):(D.period===1?'חודש':'חודשים');
       lines+=`<div class="sum-line"><span class="green">🏷️ הנחה ${D.pct}%</span><span class="green">למשך ${D.period} ${unit}</span></div>`;
-      if(billing==='monthly') lines+=rowDim(`מחיר מוזל`,`${fmt(t.discountedMonthly)}₪/חודש`);
     } else if(billing==='annual'){
       lines+=rowDim(`× 12 חודשים`,`${fmt(t.baseMonthly*12)}₪`);
     }
+    if(billing==='monthly'&&t.plan.cuts.length) t.plan.stretches.forEach(s=>lines+=rowDim(stretchLabel(s),`${fmt(s.amount)}₪/חודש`));
   }
 
   if(t.onetimeTotal>0){
@@ -1653,38 +1690,27 @@ function calcProposalVariant(billingOverride,includeAddons){
   const planPrice=pkgPrice+payPrice; // headline "package + payment" combined price, always
 
   let discountableMonthly=0,nonDiscountableMonthly=0;
-  const addP=(key,price)=>{if(D.enabled&&!D.unchecked.has(key))discountableMonthly+=price;else nonDiscountableMonthly+=price;};
+  const addP=(key,price,own)=>{if(D.enabled&&!own&&!D.unchecked.has(key))discountableMonthly+=price;else nonDiscountableMonthly+=price;};
   addP('pkg',pkgPrice);
   if(selPay!=='none')addP('pay',payPrice);
-  if(includeAddons)addonLines.forEach(a=>addP(a.key,a.price));
+  if(includeAddons)addonLines.forEach(a=>addP(a.key,a.price,a.disc));
   nonDiscountableMonthly+=recurringCustomSum; // custom deal-specific line items always counted, regardless of the add-ons toggle
 
   const baseMonthly=pkgPrice+payPrice+(includeAddons?addonsSum:0)+recurringCustomSum;
 
   // discM.period is in months; discA.period is in years
   const discMonthsCount=billingOverride==='annual'?D.period*12:D.period;
-  let discountedMonthly,discSavingsPerDiscUnit=0;
-  if(D.enabled&&D.pct>0){
-    const discAmt=discountableMonthly*(D.pct/100);
-    discountedMonthly=(discountableMonthly-discAmt)+nonDiscountableMonthly;
-    discSavingsPerDiscUnit=billingOverride==='annual'?discAmt*12:discAmt;
-  }else discountedMonthly=baseMonthly;
-
-  let arboxBase;
-  if(billingOverride==='annual'){
-    if(D.enabled&&D.pct>0){
-      const discMonthsCapped=Math.min(discMonthsCount,12);
-      arboxBase=discountedMonthly*discMonthsCapped+baseMonthly*(12-discMonthsCapped)+onetimeTotal;
-    }else arboxBase=baseMonthly*12+onetimeTotal;
-  }else{
-    arboxBase=(D.enabled&&D.pct>0?discountedMonthly:baseMonthly)+onetimeTotal;
-  }
+  const discAmt=D.enabled&&D.pct>0?discountableMonthly*(D.pct/100):0;
+  const discSavingsPerDiscUnit=billingOverride==='annual'?discAmt*12:discAmt;
+  const plan=discountPlan(billingOverride,baseMonthly,discAmt,discMonthsCount,includeAddons?addonLines:[]);
+  const discountedMonthly=plan.first;
+  const arboxBase=(billingOverride==='annual'?plan.year:plan.first)+onetimeTotal;
   const vatAmt=Math.round(arboxBase*VAT);
   const arboxGross=arboxBase+vatAmt;
   const pelecardTotal=billingOverride==='annual'?pelecardExtra*12+setupFee:pelecardExtra+setupFee;
 
   return {pkg,pkgPrice,pay,payPrice,planPrice,addonLines,addonsSum,recurringCustomAll,recurringCustomSum,
-    onetimeCustom,onetimeTotal,baseMonthly,discountedMonthly,discSavingsPerDiscUnit,discMonthsCount,
+    onetimeCustom,onetimeTotal,baseMonthly,discountedMonthly,discSavingsPerDiscUnit,discMonthsCount,plan,
     arboxBase,vatAmt,arboxGross,pelecardTotal,setupLines,setupTotal,
     discActive:(D.enabled&&D.pct>0),discPct:D.pct,discPeriod:D.period};
 }
@@ -1775,7 +1801,7 @@ function buildProposalHTML(){
   let svcRows='';
   const td0='padding:8px 10px;border-bottom:1px solid #e2e8f0;font-size:12.5px;color:#081838;';
   const tdP=`padding:8px 10px;border-bottom:1px solid #e2e8f0;font-size:12.5px;font-weight:700;color:#4F87FF;text-align:${rtl?'left':'right'};`;
-  mM.addonLines.forEach(a=>{svcRows+=`<tr><td style="${td0}">${esc(a.name)}${a.detail?`<div style="font-size:11px;color:#64748b;margin-top:2px;">${esc(a.detail)}</div>`:''}</td><td style="${tdP}">+${fmt(a.price)}${S}/${moWord}</td></tr>`;});
+  mM.addonLines.forEach(a=>{svcRows+=`<tr><td style="${td0}">${esc(a.name)}${a.detail?`<div style="font-size:11px;color:#64748b;margin-top:2px;">${esc(a.detail)}</div>`:''}${a.disc?`<div style="font-size:11.5px;color:#15803d;font-weight:700;margin-top:2px;">${L==='he'?`${a.disc.pct}% הנחה ל${a.disc.months===1?'חודש הראשון':`-${a.disc.months} החודשים הראשונים`}: ${fmt(a.price*(1-a.disc.pct/100))}${S} לחודש`:`${a.disc.pct}% off ${discMonthsTxt(a.disc.months,'en')}: ${fmt(a.price*(1-a.disc.pct/100))}${S}/mo`}</div>`:''}</td><td style="${tdP}">+${fmt(a.price)}${S}/${moWord}</td></tr>`;});
   mM.recurringCustomAll.forEach(c=>{svcRows+=`<tr><td style="${td0}">${esc(c.name)||(L==='he'?'שירות':'Service')}</td><td style="${tdP}">+${fmt(c.price)}${S}/${moWord}</td></tr>`;});
   mM.onetimeCustom.forEach(c=>{svcRows+=`<tr><td style="${td0}">${esc(c.name)||(L==='he'?'שירות':'Service')} (${U.onetimeWord})</td><td style="${tdP}">+${fmt(c.price)}${S}</td></tr>`;});
   if(svcRows){
@@ -1811,16 +1837,16 @@ function buildProposalHTML(){
     const rows=[];
     const trow=(bg,clr,fw,fs,l,r)=>`<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;background:${bg};border-bottom:1px solid #e2e8f0;font-size:${fs};font-weight:${fw};color:${clr};"><span>${l}</span><span>${r}</span></div>`;
     if(variant.discActive)rows.push(trow('#eff6ff','#2563eb','700','12.5px',`${L==='he'?'הנחה':'Discount'} ${variant.discPct}%`,`-${fmt(Math.round(variant.discSavingsPerDiscUnit))}${S}`));
+    variant.plan.own.forEach(o=>rows.push(trow('#eff6ff','#2563eb','700','12.5px',L==='he'?`${o.pct}% הנחה על ${esc(o.name)}, ${discMonthsTxt(o.months,L)}`:`${o.pct}% off ${esc(o.name)}, ${discMonthsTxt(o.months,L)}`,`-${fmt(Math.round(o.amt*(billingType==='annual'?Math.min(12,o.months):1)))}${S}`)));
     if(variant.onetimeTotal>0)rows.push(trow('#fefce8','#854d0e','400','12px',L==='he'?'חד-פעמי':'One-time',`${fmt(variant.onetimeTotal)}${S}`));
 
-    const showDuringAfter=billingType==='monthly'&&variant.discActive;
-    if(showDuringAfter){
-      const duringVal=showVat?variant.arboxGross:variant.arboxBase;
-      const afterVal=showVat?Math.round(variant.baseMonthly*(1+VAT)):variant.baseMonthly;
-      const periodLabel=variant.discPeriod===1?(L==='he'?'החודש הראשון':'The first month'):(L==='he'?`${variant.discPeriod} החודשים הראשונים`:`The first ${variant.discPeriod} months`);
-      const afterLabel=L==='he'?`החל מהחודש ה-${variant.discPeriod+1}`:`From month ${variant.discPeriod+1} onward`;
-      rows.push(trow('#081838','#ffffff','800','15px',periodLabel,`${fmt(duringVal)}${S}`));
-      rows.push(trow('#f8fafc','#334155','700','13px',afterLabel,`${fmt(afterVal)}${S}/${L==='he'?'חודש':'mo'}`));
+    const stretches=billingType==='monthly'&&variant.plan.cuts.length?variant.plan.stretches:null;
+    if(stretches){
+      const lbl=s=>L==='he'?(s.from===1&&s.to>1?`${s.to} החודשים הראשונים`:stretchLabel(s)):(s.to===null?`From month ${s.from} onward`:s.from===1?(s.to===1?'The first month':`The first ${s.to} months`):s.from===s.to?`Month ${s.from}`:`Months ${s.from}-${s.to}`);
+      stretches.forEach((s,k)=>{
+        if(k===0)rows.push(trow('#081838','#ffffff','800','15px',lbl(s),`${fmt(showVat?variant.arboxGross:variant.arboxBase)}${S}`));
+        else rows.push(trow('#f8fafc','#334155','700','13px',lbl(s),`${fmt(showVat?Math.round(s.amount*(1+VAT)):s.amount)}${S}/${L==='he'?'חודש':'mo'}`));
+      });
     }else if(showVat){
       rows.push(trow('#f8fafc','#081838','600','13px',U.totalBeforeVat,`${fmt(variant.arboxBase)}${S}`));
       rows.push(trow('#f0f0f0','#64748b','400','12px',U.vat,`+${fmt(variant.vatAmt)}${S}`));
@@ -2087,6 +2113,7 @@ function buildProposalSnapshot(){
     const a=addons[i]; if(!a)return; const k=`addon-${i}`;
     const o={n:a.name,m:addonTotal(i,'monthly'),a:addonTotal(i,'annual'),on:includeAddons?1:0,
       dm:(dOn(discM)&&!discM.unchecked.has(k))?1:0, da:(dOn(discA)&&!discA.unchecked.has(k))?1:0};
+    const own=addonDisc(i); if(own)o.d={p:own.pct,n:own.months};
     if(hasUnits(a)){o.um=addonDetail(i,'monthly',L);o.ua=addonDetail(i,'annual',L);}
     ad.push(o);
   });
@@ -2235,13 +2262,15 @@ function dealBreakdown(){
   // Recurring charge for the billing period (one month, or the full year) — excludes one-time items.
   const recurring=t.arboxBase-t.onetimeTotal;
   const D=annual?discA:discM;
-  let disc=null;
+  const discs=[];
   if(D.enabled&&D.pct>0&&t.discSavingsPerDiscUnit>0){
     const unit=annual?(D.period===1?'שנה':`${D.period} שנים`):(D.period===1?'חודש':`${D.period} חודשים`);
-    disc={label:`הנחה ${D.pct}% למשך ${unit}`,amount:Math.round(t.discSavingsPerDiscUnit),per:annual?'לשנה':'לחודש',
-          after:!annual?{label:`החל מהחודש ה-${D.period+1}`,amount:t.baseMonthly}:null};
+    discs.push({label:`הנחה ${D.pct}% למשך ${unit}`,amount:Math.round(t.discSavingsPerDiscUnit),per:annual?'לשנה':'לחודש'});
   }
-  return {t,annual,planLabel,planPrice,addons,addonsSum,onetime,onetimeSum,recurring,disc,
+  t.plan.own.forEach(o=>discs.push({label:`הנחה ${o.pct}% על ${o.name} למשך ${o.months===1?'חודש':`${o.months} חודשים`}`,amount:Math.round(o.amt*(annual?Math.min(12,o.months):1)),per:annual?'בשנה הראשונה':'לחודש'}));
+  // monthly billing: the price of each later stretch, as every discount runs out
+  const afters=!annual&&t.plan.cuts.length?t.plan.stretches.slice(1).map(s=>({label:stretchLabel(s),amount:s.amount})):[];
+  return {t,annual,planLabel,planPrice,addons,addonsSum,onetime,onetimeSum,recurring,discs,afters,
     period:annual?'לשנה':'לחודש', directNote:dsDirectPayNote()};
 }
 const withVat=n=>Math.round(n*(1+VAT));
@@ -2294,10 +2323,8 @@ function buildDealSummaryHTML(){
   const sumRow=(l,r,big,clr)=>`<div style="display:flex;justify-content:space-between;align-items:center;padding:${big?'10px':'6px'} 0;font-size:${big?'17px':'13.5px'};font-weight:${big?'900':'600'};color:${clr||'#081838'};"><span>${l}</span><span>${r}</span></div>`;
   let summary='';
   summary+=sumRow(`תשלום קבוע — מנוי${B.addons.length?' + תוספים':''} ${vatTag}`,`${fmt(v(B.recurring))}₪ ${B.period}`,true);
-  if(B.disc){
-    summary+=sumRow(`כולל ${B.disc.label}`,`-${fmt(v(B.disc.amount))}₪ ${B.disc.per}`,false,'#15803d');
-    if(B.disc.after)summary+=sumRow(`${B.disc.after.label} ${vatTag}`,`${fmt(v(B.disc.after.amount))}₪ לחודש`,false,'#475569');
-  }
+  B.discs.forEach(d=>summary+=sumRow(`כולל ${esc(d.label)}`,`-${fmt(v(d.amount))}₪ ${d.per}`,false,'#15803d'));
+  B.afters.forEach(a=>summary+=sumRow(`${a.label} ${vatTag}`,`${fmt(v(a.amount))}₪ לחודש`,false,'#475569'));
   if(B.onetime.length){
     summary+=`<div style="height:1px;background:#E2E8F0;margin:6px 0;"></div>`;
     summary+=sumRow(`תשלום חד-פעמי ${vatTag}`,`${fmt(v(B.onetimeSum))}₪`,true);
@@ -2401,10 +2428,8 @@ function buildDealSummaryText(){
   lines.push('');
   lines.push('💰 סיכום תשלומים:');
   lines.push(`✅ תשלום קבוע ${vatTag}: ${fmt(v(B.recurring))}₪ ${B.period}`);
-  if(B.disc){
-    lines.push(`   כולל ${B.disc.label}: -${fmt(v(B.disc.amount))}₪ ${B.disc.per}`);
-    if(B.disc.after)lines.push(`   ${B.disc.after.label}: ${fmt(v(B.disc.after.amount))}₪ לחודש`);
-  }
+  B.discs.forEach(d=>lines.push(`   כולל ${d.label}: -${fmt(v(d.amount))}₪ ${d.per}`));
+  B.afters.forEach(a=>lines.push(`   ${a.label}: ${fmt(v(a.amount))}₪ לחודש`));
   if(B.onetime.length){
     lines.push(`✅ תשלום חד-פעמי ${vatTag}: ${fmt(v(B.onetimeSum))}₪`);
     lines.push(`   סה"כ בחיוב הראשון: ${fmt(v(B.recurring)+v(B.onetimeSum))}₪`);
